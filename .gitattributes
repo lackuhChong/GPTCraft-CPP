@@ -3,4 +3,4 @@
 *.cxx linguist-language=C++
 *.h linguist-language=C++
 *.hpp linguist-language=C++
-CMakeLists.txt linguist-vendored=true
+CMakeLists.txt linguist-detectable=false
