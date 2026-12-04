@@ -266,6 +266,18 @@ bool uploadVertices(Game&g){
  void* mapped=nullptr;if(vkMapMemory(g.device,g.vertexMemory,0,capacity,0,&mapped)!=VK_SUCCESS)return false;
  std::memcpy(mapped,g.vertices.data(),(size_t)size);vkUnmapMemory(g.device,g.vertexMemory);g.vertexCount=(uint32_t)g.vertices.size();return true;
 }
+bool refreshTerrain(Game&g){
+ if(!g.ready||!g.device)return false;
+ int cx=(int)std::floor(g.px/(float)CHUNK_SIZE),cz=(int)std::floor(g.pz/(float)CHUNK_SIZE);
+ if(cx==g.chunkX&&cz==g.chunkZ)return true;
+ if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS){LOGE("Could not wait for GPU before terrain streaming");return false;}
+ g.chunkX=cx;g.chunkZ=cz;buildTerrain(g);
+ if(g.vertexBuffer)vkDestroyBuffer(g.device,g.vertexBuffer,nullptr);
+ if(g.vertexMemory)vkFreeMemory(g.device,g.vertexMemory,nullptr);
+ g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;
+ if(!uploadVertices(g)){LOGE("Terrain chunk upload failed");return false;}
+ return true;
+}
 bool createCommands(Game&g){
  VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pi.queueFamilyIndex=g.queueFamily;pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
  if(vkCreateCommandPool(g.device,&pi,nullptr,&g.commandPool)!=VK_SUCCESS)return false;
@@ -332,11 +344,12 @@ std::vector<Vertex> hud(Game&g){
  auto nx=[&](float x){return x/w*2-1;};auto ny=[&](float y){return y/h*2-1;};
  auto rect=[&](float x,float y,float rw,float rh,std::array<float,3>c){addRect(v,nx(x),ny(y),rw/w*2,rh/h*2,c);};
  auto circle=[&](float x,float y,float r,std::array<float,3>c){addCircle(v,nx(x),ny(y),r/w*2,r/h*2,c);};
- circle(w*0.13f,h*0.78f,w*0.085f,{0.08f,0.12f,0.16f});circle(w*0.13f,h*0.78f,w*0.075f,{0.28f,0.34f,0.38f});
- circle(w*0.13f+g.moveX*w*0.035f,h*0.78f+g.moveY*h*0.035f,w*0.032f,{0.78f,0.84f,0.88f});
- circle(w*0.87f,h*0.78f,w*0.07f,{0.10f,0.15f,0.20f});circle(w*0.87f,h*0.78f,w*0.06f,{0.28f,0.36f,0.42f});
- circle(w*0.87f,h*0.78f,w*0.022f,{0.82f,0.88f,0.92f});
- circle(w*0.78f,h*0.27f,w*0.045f,{0.18f,0.28f,0.35f});circle(w*0.78f,h*0.27f,w*0.036f,{0.72f,0.82f,0.88f});
+ const float r=std::min(w,h)*0.105f,leftX=r*1.55f,controlY=h-r*1.55f,rightX=w-r*1.55f,jumpY=h-r*4.15f;
+ circle(leftX,controlY,r,{0.08f,0.12f,0.16f});circle(leftX,controlY,r*0.88f,{0.28f,0.34f,0.38f});
+ circle(leftX+g.moveX*r*0.42f,controlY+g.moveY*r*0.42f,r*0.38f,{0.78f,0.84f,0.88f});
+ circle(rightX,controlY,r*0.82f,{0.10f,0.15f,0.20f});circle(rightX,controlY,r*0.70f,{0.28f,0.36f,0.42f});
+ circle(rightX,controlY,r*0.25f,{0.82f,0.88f,0.92f});
+ circle(rightX,jumpY,r*0.58f,{0.18f,0.28f,0.35f});circle(rightX,jumpY,r*0.43f,{0.72f,0.82f,0.88f});
  // Crosshair.
  rect(w*0.5f-1,h*0.5f-8,2,16,{0.95f,0.95f,0.95f});rect(w*0.5f-8,h*0.5f-1,16,2,{0.95f,0.95f,0.95f});
  // FPS background and compact digit display.
@@ -410,27 +423,31 @@ void render(Game&g){
 
 int32_t inputEvent(android_app*app,AInputEvent*event){
  Game*g=(Game*)app->userData;if(!g)return 0;
- if(AInputEvent_getType(event)==AINPUT_EVENT_TYPE_MOTION){
-  int action=AMotionEvent_getAction(event),index=(action&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)>>AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
-  int masked=action&AMOTION_EVENT_ACTION_MASK;float x=AMotionEvent_getX(event,index),y=AMotionEvent_getY(event,index);
-  float w=(float)std::max(1,ANativeWindow_getWidth(app->window)),h=(float)std::max(1,ANativeWindow_getHeight(app->window));
-  if(masked==AMOTION_EVENT_ACTION_DOWN||masked==AMOTION_EVENT_ACTION_POINTER_DOWN){
-   if(x<w*0.32f&&g->movePointer<0){g->movePointer=AMotionEvent_getPointerId(event,index);g->moveTouch=true;}
-   else if(x>w*0.66f&&y>h*0.52f&&g->lookPointer<0){g->lookPointer=AMotionEvent_getPointerId(event,index);g->lastLookX=x;g->lastLookY=y;}
-   else if(x>w*0.72f&&y<h*0.45f)g->jump=true;
-  }else if(masked==AMOTION_EVENT_ACTION_MOVE){
-   for(size_t i=0;i<AMotionEvent_getPointerCount(event);i++){
-    int id=AMotionEvent_getPointerId(event,(size_t)i);float tx=AMotionEvent_getX(event,(size_t)i),ty=AMotionEvent_getY(event,(size_t)i);
-    if(id==g->movePointer){g->moveX=std::clamp((tx-w*0.13f)/(w*0.09f),-1.0f,1.0f);g->moveY=std::clamp((ty-h*0.78f)/(h*0.09f),-1.0f,1.0f);}
-    if(id==g->lookPointer){g->yaw+=(tx-g->lastLookX)*0.004f;g->pitch=std::clamp(g->pitch-(ty-g->lastLookY)*0.004f,-1.35f,1.35f);g->lastLookX=tx;g->lastLookY=ty;}
-   }
-  }else if(masked==AMOTION_EVENT_ACTION_UP||masked==AMOTION_EVENT_ACTION_POINTER_UP||masked==AMOTION_EVENT_ACTION_CANCEL){
-   int id=AMotionEvent_getPointerId(event,index);if(id==g->movePointer){g->movePointer=-1;g->moveX=g->moveY=0;}
-   if(id==g->lookPointer)g->lookPointer=-1;
+ if(AInputEvent_getType(event)!=AINPUT_EVENT_TYPE_MOTION)return 0;
+ int action=AMotionEvent_getAction(event),masked=action&AMOTION_EVENT_ACTION_MASK;
+ float w=(float)std::max(1,ANativeWindow_getWidth(app->window)),h=(float)std::max(1,ANativeWindow_getHeight(app->window));
+ const float r=std::min(w,h)*0.105f,leftX=r*1.55f,controlY=h-r*1.55f,rightX=w-r*1.55f,jumpY=h-r*4.15f;
+ auto distance=[](float ax,float ay,float bx,float by){float dx=ax-bx,dy=ay-by;return std::sqrt(dx*dx+dy*dy);};
+ if(masked==AMOTION_EVENT_ACTION_DOWN||masked==AMOTION_EVENT_ACTION_POINTER_DOWN){
+  int index=(action&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)>>AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+  float x=AMotionEvent_getX(event,index),y=AMotionEvent_getY(event,index);int id=AMotionEvent_getPointerId(event,index);
+  if(distance(x,y,rightX,jumpY)<r*0.78f&&g->jump==false){g->jump=true;}
+  else if(x<w*0.48f&&y>h*0.50f&&g->movePointer<0){g->movePointer=id;g->moveTouch=true;g->moveX=std::clamp((x-leftX)/r,-1.0f,1.0f);g->moveY=std::clamp((y-controlY)/r,-1.0f,1.0f);}
+  else if(x>=w*0.48f&&y>h*0.50f&&g->lookPointer<0){g->lookPointer=id;g->lastLookX=x;g->lastLookY=y;}
+ }else if(masked==AMOTION_EVENT_ACTION_MOVE){
+  float sensitivity=2.5f/std::max(1.0f,std::min(w,h));
+  for(size_t i=0;i<AMotionEvent_getPointerCount(event);i++){
+   int id=AMotionEvent_getPointerId(event,(size_t)i);float tx=AMotionEvent_getX(event,(size_t)i),ty=AMotionEvent_getY(event,(size_t)i);
+   if(id==g->movePointer){g->moveX=std::clamp((tx-leftX)/r,-1.0f,1.0f);g->moveY=std::clamp((ty-controlY)/r,-1.0f,1.0f);}
+   if(id==g->lookPointer){g->yaw+=(tx-g->lastLookX)*sensitivity;g->pitch=std::clamp(g->pitch-(ty-g->lastLookY)*sensitivity,-1.35f,1.35f);g->lastLookX=tx;g->lastLookY=ty;}
   }
-  return 1;
+ }else if(masked==AMOTION_EVENT_ACTION_CANCEL){g->movePointer=-1;g->lookPointer=-1;g->moveX=g->moveY=0;g->moveTouch=false;}
+ else if(masked==AMOTION_EVENT_ACTION_UP||masked==AMOTION_EVENT_ACTION_POINTER_UP){
+  int index=(action&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)>>AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;int id=AMotionEvent_getPointerId(event,index);
+  if(id==g->movePointer){g->movePointer=-1;g->moveX=g->moveY=0;g->moveTouch=false;}
+  if(id==g->lookPointer)g->lookPointer=-1;
  }
- return 0;
+ return 1;
 }
 void appCommand(android_app*app,int32_t cmd){
  Game*g=(Game*)app->userData;if(!g)return;
