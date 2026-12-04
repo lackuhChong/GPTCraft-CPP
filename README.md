@@ -7,12 +7,12 @@ A native C++ Android voxel sandbox prototype rendered with Vulkan.
 - Android NativeActivity; no Java/Kotlin gameplay code
 - C++20, Android NDK and CMake
 - Vulkan 1.0 swapchain, graphics pipeline, depth buffer and GLSL shaders
-- Procedural 48 × 48 height-field terrain with colored grass, dirt, stone and snowy peaks
-- First-person camera with touch-look controls
-- Left virtual joystick for movement
+- Deterministic procedural terrain with an endless chunk-streaming world, colored grass, dirt, stone and snowy peaks
+- First-person camera with independent multi-touch look controls
+- Portrait-first left virtual joystick for movement
 - Jump button, gravity and height-field/block-step collision
 - Blue sky, crosshair and on-screen FPS counter
-- Landscape Android UI
+- Portrait Android UI with screen-size-aware controls
 - GitHub Actions builds debug APKs for ARM64 and ARMv7
 
 ## Build APK
@@ -42,4 +42,4 @@ Android 8.0+ (API 26+) and Vulkan 1.0 support. The manifest requires Vulkan. Act
 
 ## Known prototype limits
 
-This is an early playable foundation, not a finished Minecraft clone. Terrain is a bounded generated test world; it does not yet stream chunks or save worlds. Collision follows the generated height field rather than a complete arbitrary voxel collision grid. Block placing/mining, inventory, audio, and persistence are not implemented yet.
+This is an early playable foundation, not a finished Minecraft clone. Terrain is generated from deterministic value noise and streamed as a moving 5 × 5 chunk window (16 × 16 blocks per chunk). The world can continue generating as the player travels; only nearby chunks are kept in the active mesh. Collision follows the generated height field rather than a complete arbitrary voxel collision grid. Block placing/mining, inventory, audio, and persistence are not implemented yet.
