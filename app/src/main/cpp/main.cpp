@@ -60,7 +60,7 @@ struct Game {
  VkRenderPass renderPass{}; std::vector<VkFramebuffer> framebuffers;
  VkCommandPool commandPool{}; std::vector<VkCommandBuffer> commands;
  VkSemaphore imageReady{},renderDone{}; VkFence frameFence{};
- VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{};
+ VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{}; VkDeviceSize hudOffset{};
  VkPipelineLayout pipelineLayout{}; VkPipeline pipeline{};
  std::vector<float> heights;
  std::vector<Vertex> vertices;
@@ -211,7 +211,7 @@ bool createPipeline(Game&g){
  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
  VkViewport viewport{0,0,(float)g.extent.width,(float)g.extent.height,0,1};VkRect2D scissor{{0,0},g.extent};
  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};vp.viewportCount=1;vp.pViewports=&viewport;vp.scissorCount=1;vp.pScissors=&scissor;
- VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_BACK_BIT;rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;rs.lineWidth=1;
+ VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_NONE;rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;rs.lineWidth=1;
  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
  VkPipelineColorBlendAttachmentState blend{};blend.colorWriteMask=0xf;
  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};cb.attachmentCount=1;cb.pAttachments=&blend;
@@ -229,8 +229,9 @@ bool createFramebuffers(Game&g){
 }
 bool uploadVertices(Game&g){
  VkDeviceSize size=g.vertices.size()*sizeof(Vertex);if(!size)return false;
- if(!makeBuffer(g,size,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,g.vertexBuffer,g.vertexMemory))return false;
- void* mapped=nullptr;if(vkMapMemory(g.device,g.vertexMemory,0,size,0,&mapped)!=VK_SUCCESS)return false;
+ g.hudOffset=size; VkDeviceSize capacity=size+512*1024;
+ if(!makeBuffer(g,capacity,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,g.vertexBuffer,g.vertexMemory))return false;
+ void* mapped=nullptr;if(vkMapMemory(g.device,g.vertexMemory,0,capacity,0,&mapped)!=VK_SUCCESS)return false;
  std::memcpy(mapped,g.vertices.data(),(size_t)size);vkUnmapMemory(g.device,g.vertexMemory);g.vertexCount=(uint32_t)g.vertices.size();return true;
 }
 bool createCommands(Game&g){
@@ -330,17 +331,18 @@ void recordFrame(Game&g,uint32_t index){
  Push push{multiply(proj,lookAt(eye,add(eye,dir),{0,1,0}))};
  vkCmdPushConstants(cmd,g.pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&push);
  vkCmdDraw(cmd,g.vertexCount,1,0,0);
- // HUD vertices are streamed into a temporary host-visible vertex buffer only when needed.
  auto ui=hud(g);
- VkBuffer hudBuffer{};VkDeviceMemory hudMemory{};
- if(!ui.empty()&&makeBuffer(g,ui.size()*sizeof(Vertex),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,hudBuffer,hudMemory)){
-  void* ptr=nullptr;if(vkMapMemory(g.device,hudMemory,0,ui.size()*sizeof(Vertex),0,&ptr)==VK_SUCCESS){std::memcpy(ptr,ui.data(),ui.size()*sizeof(Vertex));vkUnmapMemory(g.device,hudMemory);
-   VkDeviceSize zero=0;vkCmdBindVertexBuffers(cmd,0,1,&hudBuffer,&zero);Push ortho{identity()};vkCmdPushConstants(cmd,g.pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&ortho);vkCmdDraw(cmd,(uint32_t)ui.size(),1,0,0);
+ VkDeviceSize uiBytes=ui.size()*sizeof(Vertex);
+ if(uiBytes<=512*1024){
+  void* ptr=nullptr;
+  if(vkMapMemory(g.device,g.vertexMemory,g.hudOffset,uiBytes,0,&ptr)==VK_SUCCESS){
+   std::memcpy(ptr,ui.data(),(size_t)uiBytes);vkUnmapMemory(g.device,g.vertexMemory);
+   VkDeviceSize uiOffset=g.hudOffset;vkCmdBindVertexBuffers(cmd,0,1,&g.vertexBuffer,&uiOffset);
+   Push ortho{identity()};vkCmdPushConstants(cmd,g.pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&ortho);
+   vkCmdDraw(cmd,(uint32_t)ui.size(),1,0,0);
   }
  }
  vkCmdEndRenderPass(cmd);vkEndCommandBuffer(cmd);
- // Retain the transient HUD allocation until the submitted frame fence signals.
- if(hudBuffer){vkQueueWaitIdle(g.queue);vkDestroyBuffer(g.device,hudBuffer,nullptr);vkFreeMemory(g.device,hudMemory,nullptr);}
 }
 void render(Game&g){
  if(!g.ready||g.minimized)return;
@@ -381,7 +383,7 @@ int32_t inputEvent(android_app*app,AInputEvent*event){
 }
 void appCommand(android_app*app,int32_t cmd){
  Game*g=(Game*)app->userData;if(!g)return;
- if(cmd==APP_CMD_INIT_WINDOW&&app->window){g->minimized=false;if(!g->ready){buildTerrain(*g);if(!initGraphics(*g))LOGE("Could not start Vulkan renderer");}}
+ if(cmd==APP_CMD_INIT_WINDOW&&app->window){g->minimized=false;if(!g->ready){buildTerrain(*g);if(!initGraphics(*g)){LOGE("Could not start Vulkan renderer");cleanup(*g);}}}
  else if(cmd==APP_CMD_TERM_WINDOW){if(g->ready)cleanup(*g);g->minimized=true;}
  else if(cmd==APP_CMD_LOST_FOCUS){g->moveX=g->moveY=0;}
 }
@@ -390,8 +392,8 @@ void appCommand(android_app*app,int32_t cmd){
 void android_main(android_app*app){
  app_dummy();Game game;game.app=app;app->userData=&game;app->onAppCmd=appCommand;app->onInputEvent=inputEvent;
  while(!app->destroyRequested){
-  int events;android_poll_source*source;
-  while(ALooper_pollOnce(game.ready?0:100,&events,(int*)&events,(void**)&source)>=0){if(source)source->process(app,source);if(app->destroyRequested)break;}
+  int ident;android_poll_source*source=nullptr;
+  while((ident=ALooper_pollOnce(game.ready?0:100,nullptr,nullptr,(void**)&source))>=0){if(source)source->process(app,source);source=nullptr;if(app->destroyRequested)break;}
   if(app->destroyRequested)break;
   auto now=std::chrono::steady_clock::now();float dt=std::chrono::duration<float>(now-game.lastFrame).count();game.lastFrame=now;
   updatePlayer(game,dt);
