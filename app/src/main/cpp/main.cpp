@@ -266,7 +266,16 @@ bool createCommands(Game&g){
  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;return vkCreateFence(g.device,&fi,nullptr,&g.frameFence)==VK_SUCCESS;
 }
 bool initGraphics(Game&g){
- if(!createInstance(g)||!chooseDevice(g)||!createDevice(g)||!createSwapchain(g)||!createDepthResources(g)||!createRenderPass(g)||!createPipeline(g)||!createFramebuffers(g)||!uploadVertices(g)||!createCommands(g)){LOGE("Vulkan initialization failed");return false;}
+ if(!createInstance(g)){LOGE("Vulkan init: instance or Android surface creation failed");return false;}
+ if(!chooseDevice(g)){LOGE("Vulkan init: no graphics/presentation queue found");return false;}
+ if(!createDevice(g)){LOGE("Vulkan init: logical device creation failed");return false;}
+ if(!createSwapchain(g)){LOGE("Vulkan init: swapchain creation failed");return false;}
+ if(!createDepthResources(g)){LOGE("Vulkan init: no supported depth attachment format");return false;}
+ if(!createRenderPass(g)){LOGE("Vulkan init: render pass creation failed");return false;}
+ if(!createPipeline(g)){LOGE("Vulkan init: shader or graphics pipeline creation failed");return false;}
+ if(!createFramebuffers(g)){LOGE("Vulkan init: framebuffer creation failed");return false;}
+ if(!uploadVertices(g)){LOGE("Vulkan init: terrain vertex buffer upload failed");return false;}
+ if(!createCommands(g)){LOGE("Vulkan init: command buffers or synchronization objects failed");return false;}
  g.ready=true;LOGI("Vulkan renderer initialized %ux%u",g.extent.width,g.extent.height);return true;
 }
 void cleanup(Game&g){
@@ -343,9 +352,11 @@ void updatePlayer(Game&g,float dt){
  g.verticalSpeed-=18.0f*dt;g.py+=g.verticalSpeed*dt;
  if(g.py<ground){g.py=ground;g.verticalSpeed=0;}
 }
-void recordFrame(Game&g,uint32_t index){
- VkCommandBuffer cmd=g.commands[index];vkResetCommandBuffer(cmd,0);
- VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};vkBeginCommandBuffer(cmd,&bi);
+bool recordFrame(Game&g,uint32_t index){
+ VkCommandBuffer cmd=g.commands[index];
+ if(vkResetCommandBuffer(cmd,0)!=VK_SUCCESS){LOGE("Vulkan: command buffer reset failed");return false;}
+ VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+ if(vkBeginCommandBuffer(cmd,&bi)!=VK_SUCCESS){LOGE("Vulkan: command buffer begin failed");return false;}
  VkClearValue clears[2]{};clears[0].color={{0.38f,0.70f,0.94f,1.0f}};clears[1].depthStencil={1.0f,0};
  VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};rp.renderPass=g.renderPass;rp.framebuffer=g.framebuffers[index];rp.renderArea={{0,0},g.extent};rp.clearValueCount=2;rp.pClearValues=clears;
  vkCmdBeginRenderPass(cmd,&rp,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.pipeline);
@@ -366,20 +377,26 @@ void recordFrame(Game&g,uint32_t index){
    vkCmdDraw(cmd,(uint32_t)ui.size(),1,0,0);
   }
  }
- vkCmdEndRenderPass(cmd);vkEndCommandBuffer(cmd);
+ vkCmdEndRenderPass(cmd);
+ if(vkEndCommandBuffer(cmd)!=VK_SUCCESS){LOGE("Vulkan: command buffer end failed");return false;}
+ return true;
+}
+void restartGraphics(Game&g){
+ cleanup(g);
+ if(g.app&&g.app->window&&!initGraphics(g)){LOGE("Vulkan renderer restart failed");cleanup(g);}
 }
 void render(Game&g){
  if(!g.ready||g.minimized)return;
  vkWaitForFences(g.device,1,&g.frameFence,VK_TRUE,UINT64_MAX);
  uint32_t index=0;VkResult a=vkAcquireNextImageKHR(g.device,g.swapchain,UINT64_MAX,g.imageReady,VK_NULL_HANDLE,&index);
- if(a==VK_ERROR_OUT_OF_DATE_KHR)return;if(a!=VK_SUCCESS&&a!=VK_SUBOPTIMAL_KHR){logVk("acquire",a);return;}
+ if(a==VK_ERROR_OUT_OF_DATE_KHR){restartGraphics(g);return;}if(a!=VK_SUCCESS&&a!=VK_SUBOPTIMAL_KHR){logVk("acquire",a);restartGraphics(g);return;}
+ if(!recordFrame(g,index))return;
  vkResetFences(g.device,1,&g.frameFence);
- recordFrame(g,index);
  VkPipelineStageFlags stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&g.imageReady;si.pWaitDstStageMask=&stage;si.commandBufferCount=1;si.pCommandBuffers=&g.commands[index];VkSemaphore done=g.renderDone[index];si.signalSemaphoreCount=1;si.pSignalSemaphores=&done;
- if(vkQueueSubmit(g.queue,1,&si,g.frameFence)!=VK_SUCCESS)return;
+ VkResult submit=vkQueueSubmit(g.queue,1,&si,g.frameFence);if(submit!=VK_SUCCESS){logVk("queue submit",submit);restartGraphics(g);return;}
  VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&done;pi.swapchainCount=1;pi.pSwapchains=&g.swapchain;pi.pImageIndices=&index;
- VkResult p=vkQueuePresentKHR(g.queue,&pi);if(p!=VK_SUCCESS&&p!=VK_SUBOPTIMAL_KHR&&p!=VK_ERROR_OUT_OF_DATE_KHR)logVk("present",p);
+ VkResult p=vkQueuePresentKHR(g.queue,&pi);if(p==VK_SUBOPTIMAL_KHR||p==VK_ERROR_OUT_OF_DATE_KHR){restartGraphics(g);return;}if(p!=VK_SUCCESS){logVk("present",p);restartGraphics(g);}
 }
 
 int32_t inputEvent(android_app*app,AInputEvent*event){
