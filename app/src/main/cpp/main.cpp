@@ -145,10 +145,11 @@ bool makeBuffer(Game&g,VkDeviceSize size,VkBufferUsageFlags usage,VkMemoryProper
  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=size;bi.usage=usage;bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
  if(vkCreateBuffer(g.device,&bi,nullptr,&buffer)!=VK_SUCCESS)return false;
  VkMemoryRequirements req{};vkGetBufferMemoryRequirements(g.device,buffer,&req);
- uint32_t type=findMemory(g,req.memoryTypeBits,props);if(type==UINT32_MAX)return false;
+ uint32_t type=findMemory(g,req.memoryTypeBits,props);if(type==UINT32_MAX){vkDestroyBuffer(g.device,buffer,nullptr);buffer=VK_NULL_HANDLE;return false;}
  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
- if(vkAllocateMemory(g.device,&ai,nullptr,&memory)!=VK_SUCCESS)return false;
- return vkBindBufferMemory(g.device,buffer,memory,0)==VK_SUCCESS;
+ if(vkAllocateMemory(g.device,&ai,nullptr,&memory)!=VK_SUCCESS){vkDestroyBuffer(g.device,buffer,nullptr);buffer=VK_NULL_HANDLE;return false;}
+ if(vkBindBufferMemory(g.device,buffer,memory,0)!=VK_SUCCESS){vkFreeMemory(g.device,memory,nullptr);vkDestroyBuffer(g.device,buffer,nullptr);memory=VK_NULL_HANDLE;buffer=VK_NULL_HANDLE;return false;}
+ return true;
 }
 std::vector<uint32_t> loadShader(Game&g,const char*name){
  AAsset* a=AAssetManager_open(g.app->activity->assetManager,name,AASSET_MODE_BUFFER);
@@ -271,11 +272,14 @@ bool refreshTerrain(Game&g){
  int cx=(int)std::floor(g.px/(float)CHUNK_SIZE),cz=(int)std::floor(g.pz/(float)CHUNK_SIZE);
  if(cx==g.chunkX&&cz==g.chunkZ)return true;
  if(vkDeviceWaitIdle(g.device)!=VK_SUCCESS){LOGE("Could not wait for GPU before terrain streaming");return false;}
- g.chunkX=cx;g.chunkZ=cz;buildTerrain(g);
- if(g.vertexBuffer)vkDestroyBuffer(g.device,g.vertexBuffer,nullptr);
- if(g.vertexMemory)vkFreeMemory(g.device,g.vertexMemory,nullptr);
- g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;
- if(!uploadVertices(g)){LOGE("Terrain chunk upload failed");return false;}
+ const int oldX=g.chunkX,oldZ=g.chunkZ;VkBuffer oldBuffer=g.vertexBuffer;VkDeviceMemory oldMemory=g.vertexMemory;
+ g.chunkX=cx;g.chunkZ=cz;buildTerrain(g);g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;
+ if(!uploadVertices(g)){
+  LOGE("Terrain chunk upload failed; keeping previous terrain mesh");
+  if(g.vertexBuffer)vkDestroyBuffer(g.device,g.vertexBuffer,nullptr);if(g.vertexMemory)vkFreeMemory(g.device,g.vertexMemory,nullptr);
+  g.vertexBuffer=oldBuffer;g.vertexMemory=oldMemory;g.chunkX=oldX;g.chunkZ=oldZ;return false;
+ }
+ if(oldBuffer)vkDestroyBuffer(g.device,oldBuffer,nullptr);if(oldMemory)vkFreeMemory(g.device,oldMemory,nullptr);
  return true;
 }
 bool createCommands(Game&g){
@@ -431,7 +435,7 @@ int32_t inputEvent(android_app*app,AInputEvent*event){
  if(masked==AMOTION_EVENT_ACTION_DOWN||masked==AMOTION_EVENT_ACTION_POINTER_DOWN){
   int index=(action&AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)>>AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
   float x=AMotionEvent_getX(event,index),y=AMotionEvent_getY(event,index);int id=AMotionEvent_getPointerId(event,index);
-  if(distance(x,y,rightX,jumpY)<r*0.78f&&g->jump==false){g->jump=true;}
+  if(distance(x,y,rightX,jumpY)<r*0.78f&&g->py<=terrainHeight(*g,g->px,g->pz)+1.70f){g->jump=true;}
   else if(x<w*0.48f&&y>h*0.50f&&g->movePointer<0){g->movePointer=id;g->moveTouch=true;g->moveX=std::clamp((x-leftX)/r,-1.0f,1.0f);g->moveY=std::clamp((y-controlY)/r,-1.0f,1.0f);}
   else if(x>=w*0.48f&&y>h*0.50f&&g->lookPointer<0){g->lookPointer=id;g->lastLookX=x;g->lastLookY=y;}
  }else if(masked==AMOTION_EVENT_ACTION_MOVE){
