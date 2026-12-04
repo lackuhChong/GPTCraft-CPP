@@ -387,11 +387,12 @@ void restartGraphics(Game&g){
 }
 void render(Game&g){
  if(!g.ready||g.minimized)return;
- vkWaitForFences(g.device,1,&g.frameFence,VK_TRUE,UINT64_MAX);
+ VkResult waited=vkWaitForFences(g.device,1,&g.frameFence,VK_TRUE,UINT64_MAX);
+ if(waited!=VK_SUCCESS){logVk("frame fence wait",waited);restartGraphics(g);return;}
  uint32_t index=0;VkResult a=vkAcquireNextImageKHR(g.device,g.swapchain,UINT64_MAX,g.imageReady,VK_NULL_HANDLE,&index);
  if(a==VK_ERROR_OUT_OF_DATE_KHR){restartGraphics(g);return;}if(a!=VK_SUCCESS&&a!=VK_SUBOPTIMAL_KHR){logVk("acquire",a);restartGraphics(g);return;}
- if(!recordFrame(g,index))return;
- vkResetFences(g.device,1,&g.frameFence);
+ if(!recordFrame(g,index)){restartGraphics(g);return;}
+ VkResult reset=vkResetFences(g.device,1,&g.frameFence);if(reset!=VK_SUCCESS){logVk("frame fence reset",reset);restartGraphics(g);return;}
  VkPipelineStageFlags stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&g.imageReady;si.pWaitDstStageMask=&stage;si.commandBufferCount=1;si.pCommandBuffers=&g.commands[index];VkSemaphore done=g.renderDone[index];si.signalSemaphoreCount=1;si.pSignalSemaphores=&done;
  VkResult submit=vkQueueSubmit(g.queue,1,&si,g.frameFence);if(submit!=VK_SUCCESS){logVk("queue submit",submit);restartGraphics(g);return;}
