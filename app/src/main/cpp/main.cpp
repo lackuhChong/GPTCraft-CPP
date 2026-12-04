@@ -60,7 +60,7 @@ struct Game {
  VkRenderPass renderPass{}; std::vector<VkFramebuffer> framebuffers;
  VkImage depthImage{}; VkDeviceMemory depthMemory{}; VkImageView depthView{}; VkFormat depthFormat{VK_FORMAT_D32_SFLOAT};
  VkCommandPool commandPool{}; std::vector<VkCommandBuffer> commands;
- VkSemaphore imageReady{},renderDone{}; VkFence frameFence{};
+ VkSemaphore imageReady{}; std::vector<VkSemaphore> renderDone; VkFence frameFence{};
  VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{}; VkDeviceSize hudOffset{};
  VkPipelineLayout pipelineLayout{}; VkPipeline pipeline{};
  std::vector<float> heights;
@@ -261,7 +261,8 @@ bool createCommands(Game&g){
  if(vkCreateCommandPool(g.device,&pi,nullptr,&g.commandPool)!=VK_SUCCESS)return false;
  g.commands.resize(g.images.size());VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ai.commandPool=g.commandPool;ai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ai.commandBufferCount=(uint32_t)g.commands.size();
  if(vkAllocateCommandBuffers(g.device,&ai,g.commands.data())!=VK_SUCCESS)return false;
- VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};if(vkCreateSemaphore(g.device,&si,nullptr,&g.imageReady)!=VK_SUCCESS||vkCreateSemaphore(g.device,&si,nullptr,&g.renderDone)!=VK_SUCCESS)return false;
+ VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};if(vkCreateSemaphore(g.device,&si,nullptr,&g.imageReady)!=VK_SUCCESS)return false;
+ g.renderDone.resize(g.images.size());for(auto& semaphore:g.renderDone)if(vkCreateSemaphore(g.device,&si,nullptr,&semaphore)!=VK_SUCCESS)return false;
  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;return vkCreateFence(g.device,&fi,nullptr,&g.frameFence)==VK_SUCCESS;
 }
 bool initGraphics(Game&g){
@@ -270,13 +271,13 @@ bool initGraphics(Game&g){
 }
 void cleanup(Game&g){
  if(g.device)vkDeviceWaitIdle(g.device);
- if(g.device){if(g.frameFence)vkDestroyFence(g.device,g.frameFence,nullptr);if(g.imageReady)vkDestroySemaphore(g.device,g.imageReady,nullptr);if(g.renderDone)vkDestroySemaphore(g.device,g.renderDone,nullptr);
+ if(g.device){if(g.frameFence)vkDestroyFence(g.device,g.frameFence,nullptr);if(g.imageReady)vkDestroySemaphore(g.device,g.imageReady,nullptr);for(auto semaphore:g.renderDone)if(semaphore)vkDestroySemaphore(g.device,semaphore,nullptr);
   if(g.commandPool)vkDestroyCommandPool(g.device,g.commandPool,nullptr);
   if(g.vertexBuffer)vkDestroyBuffer(g.device,g.vertexBuffer,nullptr);if(g.vertexMemory)vkFreeMemory(g.device,g.vertexMemory,nullptr);
   for(auto f:g.framebuffers)vkDestroyFramebuffer(g.device,f,nullptr);if(g.pipeline)vkDestroyPipeline(g.device,g.pipeline,nullptr);if(g.pipelineLayout)vkDestroyPipelineLayout(g.device,g.pipelineLayout,nullptr);if(g.renderPass)vkDestroyRenderPass(g.device,g.renderPass,nullptr);
   for(auto v:g.views)vkDestroyImageView(g.device,v,nullptr);if(g.depthView)vkDestroyImageView(g.device,g.depthView,nullptr);if(g.depthImage)vkDestroyImage(g.device,g.depthImage,nullptr);if(g.depthMemory)vkFreeMemory(g.device,g.depthMemory,nullptr);if(g.swapchain)vkDestroySwapchainKHR(g.device,g.swapchain,nullptr);vkDestroyDevice(g.device,nullptr);}
  if(g.surface&&g.instance)vkDestroySurfaceKHR(g.instance,g.surface,nullptr);if(g.instance)vkDestroyInstance(g.instance,nullptr);
- g.ready=false;g.instance=VK_NULL_HANDLE;g.surface=VK_NULL_HANDLE;g.physical=VK_NULL_HANDLE;g.device=VK_NULL_HANDLE;g.queue=VK_NULL_HANDLE;g.swapchain=VK_NULL_HANDLE;g.renderPass=VK_NULL_HANDLE;g.commandPool=VK_NULL_HANDLE;g.imageReady=VK_NULL_HANDLE;g.renderDone=VK_NULL_HANDLE;g.frameFence=VK_NULL_HANDLE;g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;g.pipelineLayout=VK_NULL_HANDLE;g.pipeline=VK_NULL_HANDLE;g.depthImage=VK_NULL_HANDLE;g.depthMemory=VK_NULL_HANDLE;g.depthView=VK_NULL_HANDLE;g.images.clear();g.views.clear();g.framebuffers.clear();g.commands.clear();
+ g.ready=false;g.instance=VK_NULL_HANDLE;g.surface=VK_NULL_HANDLE;g.physical=VK_NULL_HANDLE;g.device=VK_NULL_HANDLE;g.queue=VK_NULL_HANDLE;g.swapchain=VK_NULL_HANDLE;g.renderPass=VK_NULL_HANDLE;g.commandPool=VK_NULL_HANDLE;g.imageReady=VK_NULL_HANDLE;g.renderDone.clear();g.frameFence=VK_NULL_HANDLE;g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;g.pipelineLayout=VK_NULL_HANDLE;g.pipeline=VK_NULL_HANDLE;g.depthImage=VK_NULL_HANDLE;g.depthMemory=VK_NULL_HANDLE;g.depthView=VK_NULL_HANDLE;g.images.clear();g.views.clear();g.framebuffers.clear();g.commands.clear();
 }
 
 void addRect(std::vector<Vertex>&v,float x,float y,float w,float h,std::array<float,3> c){
@@ -375,9 +376,9 @@ void render(Game&g){
  vkResetFences(g.device,1,&g.frameFence);
  recordFrame(g,index);
  VkPipelineStageFlags stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
- VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&g.imageReady;si.pWaitDstStageMask=&stage;si.commandBufferCount=1;si.pCommandBuffers=&g.commands[index];si.signalSemaphoreCount=1;si.pSignalSemaphores=&g.renderDone;
+ VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&g.imageReady;si.pWaitDstStageMask=&stage;si.commandBufferCount=1;si.pCommandBuffers=&g.commands[index];VkSemaphore done=g.renderDone[index];si.signalSemaphoreCount=1;si.pSignalSemaphores=&done;
  if(vkQueueSubmit(g.queue,1,&si,g.frameFence)!=VK_SUCCESS)return;
- VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&g.renderDone;pi.swapchainCount=1;pi.pSwapchains=&g.swapchain;pi.pImageIndices=&index;
+ VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=1;pi.pWaitSemaphores=&done;pi.swapchainCount=1;pi.pSwapchains=&g.swapchain;pi.pImageIndices=&index;
  VkResult p=vkQueuePresentKHR(g.queue,&pi);if(p!=VK_SUCCESS&&p!=VK_SUBOPTIMAL_KHR&&p!=VK_ERROR_OUT_OF_DATE_KHR)logVk("present",p);
 }
 
