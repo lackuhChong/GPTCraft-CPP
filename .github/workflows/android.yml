@@ -18,7 +18,7 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Install Android NDK, CMake and shader compiler
         run: |
-          sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           sudo apt-get update
           sudo apt-get install -y glslang-tools
       - uses: gradle/actions/setup-gradle@v4
