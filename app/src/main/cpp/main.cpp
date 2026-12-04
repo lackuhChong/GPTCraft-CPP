@@ -272,7 +272,7 @@ void cleanup(Game&g){
   for(auto f:g.framebuffers)vkDestroyFramebuffer(g.device,f,nullptr);if(g.pipeline)vkDestroyPipeline(g.device,g.pipeline,nullptr);if(g.pipelineLayout)vkDestroyPipelineLayout(g.device,g.pipelineLayout,nullptr);if(g.renderPass)vkDestroyRenderPass(g.device,g.renderPass,nullptr);
   for(auto v:g.views)vkDestroyImageView(g.device,v,nullptr);if(g.depthView)vkDestroyImageView(g.device,g.depthView,nullptr);if(g.depthImage)vkDestroyImage(g.device,g.depthImage,nullptr);if(g.depthMemory)vkFreeMemory(g.device,g.depthMemory,nullptr);if(g.swapchain)vkDestroySwapchainKHR(g.device,g.swapchain,nullptr);vkDestroyDevice(g.device,nullptr);}
  if(g.surface&&g.instance)vkDestroySurfaceKHR(g.instance,g.surface,nullptr);if(g.instance)vkDestroyInstance(g.instance,nullptr);
- g.ready=false;
+ g.ready=false;g.instance=VK_NULL_HANDLE;g.surface=VK_NULL_HANDLE;g.physical=VK_NULL_HANDLE;g.device=VK_NULL_HANDLE;g.queue=VK_NULL_HANDLE;g.swapchain=VK_NULL_HANDLE;g.renderPass=VK_NULL_HANDLE;g.commandPool=VK_NULL_HANDLE;g.imageReady=VK_NULL_HANDLE;g.renderDone=VK_NULL_HANDLE;g.frameFence=VK_NULL_HANDLE;g.vertexBuffer=VK_NULL_HANDLE;g.vertexMemory=VK_NULL_HANDLE;g.pipelineLayout=VK_NULL_HANDLE;g.pipeline=VK_NULL_HANDLE;g.depthImage=VK_NULL_HANDLE;g.depthMemory=VK_NULL_HANDLE;g.depthView=VK_NULL_HANDLE;g.images.clear();g.views.clear();g.framebuffers.clear();g.commands.clear();
 }
 
 void addRect(std::vector<Vertex>&v,float x,float y,float w,float h,std::array<float,3> c){
@@ -353,8 +353,8 @@ void recordFrame(Game&g,uint32_t index){
  VkDeviceSize uiBytes=ui.size()*sizeof(Vertex);
  if(uiBytes<=512*1024){
   void* ptr=nullptr;
-  if(vkMapMemory(g.device,g.vertexMemory,g.hudOffset,uiBytes,0,&ptr)==VK_SUCCESS){
-   std::memcpy(ptr,ui.data(),(size_t)uiBytes);vkUnmapMemory(g.device,g.vertexMemory);
+  if(vkMapMemory(g.device,g.vertexMemory,0,g.hudOffset+uiBytes,0,&ptr)==VK_SUCCESS){
+   std::memcpy(static_cast<char*>(ptr)+g.hudOffset,ui.data(),(size_t)uiBytes);vkUnmapMemory(g.device,g.vertexMemory);
    VkDeviceSize uiOffset=g.hudOffset;vkCmdBindVertexBuffers(cmd,0,1,&g.vertexBuffer,&uiOffset);
    Push ortho{identity()};vkCmdPushConstants(cmd,g.pipelineLayout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push),&ortho);
    vkCmdDraw(cmd,(uint32_t)ui.size(),1,0,0);
@@ -364,9 +364,10 @@ void recordFrame(Game&g,uint32_t index){
 }
 void render(Game&g){
  if(!g.ready||g.minimized)return;
- vkWaitForFences(g.device,1,&g.frameFence,VK_TRUE,UINT64_MAX);vkResetFences(g.device,1,&g.frameFence);
+ vkWaitForFences(g.device,1,&g.frameFence,VK_TRUE,UINT64_MAX);
  uint32_t index=0;VkResult a=vkAcquireNextImageKHR(g.device,g.swapchain,UINT64_MAX,g.imageReady,VK_NULL_HANDLE,&index);
  if(a==VK_ERROR_OUT_OF_DATE_KHR)return;if(a!=VK_SUCCESS&&a!=VK_SUBOPTIMAL_KHR){logVk("acquire",a);return;}
+ vkResetFences(g.device,1,&g.frameFence);
  recordFrame(g,index);
  VkPipelineStageFlags stage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};si.waitSemaphoreCount=1;si.pWaitSemaphores=&g.imageReady;si.pWaitDstStageMask=&stage;si.commandBufferCount=1;si.pCommandBuffers=&g.commands[index];si.signalSemaphoreCount=1;si.pSignalSemaphores=&g.renderDone;
