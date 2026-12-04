@@ -294,12 +294,11 @@ void addRect(std::vector<Vertex>&v,float x,float y,float w,float h,std::array<fl
  v.push_back(pt(x,y));v.push_back(pt(x+w,y));v.push_back(pt(x+w,y+h));
  v.push_back(pt(x,y));v.push_back(pt(x+w,y+h));v.push_back(pt(x,y+h));
 }
-void addCircle(std::vector<Vertex>&v,float cx,float cy,float r,std::array<float,3> c){
+void addCircle(std::vector<Vertex>&v,float cx,float cy,float rx,float ry,std::array<float,3> c){
  for(int i=0;i<32;i++){float a=i*2*PI/32,b=(i+1)*2*PI/32;
-  Vertex center{{cx,cy,0},{c[0],c[1],c[2]}},p1{{cx+std::cos(a)*r,cy+std::sin(a)*r,0},{c[0],c[1],c[2]}},p2{{cx+std::cos(b)*r,cy+std::sin(b)*r,0},{c[0],c[1],c[2]}};
+  Vertex center{{cx,cy,0},{c[0],c[1],c[2]}},p1{{cx+std::cos(a)*rx,cy+std::sin(a)*ry,0},{c[0],c[1],c[2]}},p2{{cx+std::cos(b)*rx,cy+std::sin(b)*ry,0},{c[0],c[1],c[2]}};
   v.push_back(center);v.push_back(p1);v.push_back(p2);
- }
-}
+ }}
 void addText(std::vector<Vertex>&v,const std::string&s,float x,float y,float scale,std::array<float,3>c){
  // Compact 3x5 glyphs for the HUD digits and a few labels.
  const char* glyphs[10]={"111101101101111","010110010010111","111001111100111","111001111001111","101101111001001","111100111001111","111100111101111","111001001001001","111101111101111","111101111001111"};
@@ -322,7 +321,7 @@ std::vector<Vertex> hud(Game&g){
  std::vector<Vertex> v;float w=(float)g.extent.width,h=(float)g.extent.height;
  auto nx=[&](float x){return x/w*2-1;};auto ny=[&](float y){return y/h*2-1;};
  auto rect=[&](float x,float y,float rw,float rh,std::array<float,3>c){addRect(v,nx(x),ny(y),rw/w*2,rh/h*2,c);};
- auto circle=[&](float x,float y,float r,std::array<float,3>c){addCircle(v,nx(x),ny(y),r/w*2,c);};
+ auto circle=[&](float x,float y,float r,std::array<float,3>c){addCircle(v,nx(x),ny(y),r/w*2,r/h*2,c);};
  circle(w*0.13f,h*0.78f,w*0.085f,{0.08f,0.12f,0.16f});circle(w*0.13f,h*0.78f,w*0.075f,{0.28f,0.34f,0.38f});
  circle(w*0.13f+g.moveX*w*0.035f,h*0.78f+g.moveY*h*0.035f,w*0.032f,{0.78f,0.84f,0.88f});
  circle(w*0.87f,h*0.78f,w*0.07f,{0.10f,0.15f,0.20f});circle(w*0.87f,h*0.78f,w*0.06f,{0.28f,0.36f,0.42f});
