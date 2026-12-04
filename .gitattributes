@@ -1,4 +1,5 @@
-*.cpp linguist-language=C++
+*.cpp linguist-language=C++ linguist-detectable=true
+app/src/main/cpp/main.cpp linguist-language=C++ linguist-detectable=true
 *.cc linguist-language=C++
 *.cxx linguist-language=C++
 *.h linguist-language=C++
