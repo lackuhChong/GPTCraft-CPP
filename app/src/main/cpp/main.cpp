@@ -16,7 +16,8 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "GPTCraft", __VA_ARGS__)
 
 namespace {
-constexpr int WORLD = 48;
+constexpr int CHUNK_SIZE = 16;
+constexpr int CHUNK_RADIUS = 2;
 constexpr float PI = 3.1415926535f;
 struct V3 { float x,y,z; };
 struct Vertex { float p[3]; float c[3]; };
@@ -63,25 +64,37 @@ struct Game {
  VkSemaphore imageReady{}; std::vector<VkSemaphore> renderDone; VkFence frameFence{};
  VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{}; VkDeviceSize hudOffset{};
  VkPipelineLayout pipelineLayout{}; VkPipeline pipeline{};
- std::vector<float> heights;
  std::vector<Vertex> vertices;
+ int chunkX=999999,chunkZ=999999;
  bool ready=false, minimized=false, dragging=false, moveTouch=false;
  int movePointer=-1, lookPointer=-1;
  float moveX=0,moveY=0,lastLookX=0,lastLookY=0;
- float px=24, pz=24, py=12, verticalSpeed=0, yaw=0.7f,pitch=-0.22f;
+ float px=0, pz=0, py=18, verticalSpeed=0, yaw=0.7f,pitch=-0.22f;
  bool jump=false;
  double fps=0; int frames=0;
  std::chrono::steady_clock::time_point fpsStart=std::chrono::steady_clock::now(),lastFrame=fpsStart;
 };
 
 void logVk(const char* where,VkResult r){if(r!=VK_SUCCESS)LOGE("%s failed: VkResult %d",where,(int)r);}
-uint32_t heightAt(const Game&g,int x,int z){
- x=std::clamp(x,0,WORLD-1);z=std::clamp(z,0,WORLD-1);
- return (uint32_t)g.heights[z*WORLD+x];
+uint32_t hashGrid(int x,int z){
+ uint32_t h=(uint32_t)x*0x8da6b343u^(uint32_t)z*0xd8163841u;
+ h^=h>>13;h*=0x85ebca6bu;h^=h>>16;h*=0xc2b2ae35u;h^=h>>16;return h;
+}
+float gridRandom(int x,int z){return (hashGrid(x,z)&0x00ffffffu)/16777215.0f;}
+float smoothNoise(float t){return t*t*(3.0f-2.0f*t);}
+float valueNoise(float x,float z){
+ int ix=(int)std::floor(x),iz=(int)std::floor(z);float fx=smoothNoise(x-ix),fz=smoothNoise(z-iz);
+ float a=gridRandom(ix,iz),b=gridRandom(ix+1,iz),c=gridRandom(ix,iz+1),d=gridRandom(ix+1,iz+1);
+ float top=a+(b-a)*fx,bottom=c+(d-c)*fx;return top+(bottom-top)*fz;
+}
+uint32_t heightAt(const Game&,int x,int z){
+ float broad=valueNoise(x*0.018f,z*0.018f);
+ float medium=valueNoise(x*0.055f+31.7f,z*0.055f-18.2f);
+ float detail=valueNoise(x*0.14f-9.1f,z*0.14f+42.3f);
+ return (uint32_t)std::clamp((int)std::round(3.0f+broad*7.0f+medium*3.0f+detail*1.2f),2,15);
 }
 float terrainHeight(const Game&g,float x,float z){
- int ix=(int)std::floor(x),iz=(int)std::floor(z);
- float fx=x-ix,fz=z-iz;
+ int ix=(int)std::floor(x),iz=(int)std::floor(z);float fx=x-ix,fz=z-iz;
  float a=(float)heightAt(g,ix,iz),b=(float)heightAt(g,ix+1,iz);
  float c=(float)heightAt(g,ix,iz+1),d=(float)heightAt(g,ix+1,iz+1);
  return (a+(b-a)*fx)*(1-fz)+(c+(d-c)*fx)*fz;
@@ -90,11 +103,6 @@ void pushQuad(Game&g,V3 a,V3 b,V3 c,V3 d,std::array<float,3> color){
  for(V3 p:{a,b,c,a,c,d})g.vertices.push_back({{p.x,p.y,p.z},{color[0],color[1],color[2]}});
 }
 void buildTerrain(Game&g){
- g.heights.resize(WORLD*WORLD);
- for(int z=0;z<WORLD;z++)for(int x=0;x<WORLD;x++){
-  float h=4.5f+1.8f*std::sin(x*0.19f)+1.5f*std::cos(z*0.16f)+0.9f*std::sin((x+z)*0.31f);
-  g.heights[z*WORLD+x]=std::clamp((int)std::round(h),1,10);
- }
  g.vertices.clear();
  const V3 dirs[6][4]={
   {{0,1,0},{0,1,1},{1,1,1},{1,1,0}},
@@ -104,28 +112,30 @@ void buildTerrain(Game&g){
   {{0,0,0},{0,0,1},{0,1,1},{0,1,0}},
   {{1,0,1},{1,0,0},{1,1,0},{1,1,1}}
  };
- for(int z=0;z<WORLD;z++)for(int x=0;x<WORLD;x++){
-  int h=(int)heightAt(g,x,z);
-  for(int y=0;y<h;y++)for(int face=0;face<6;face++){
-   int nx=x+(face==4?-1:face==5?1:0);
-   int nz=z+(face==2?1:face==3?-1:0);
-   bool top=face==0, bottom=face==1;
-   if(!top&&!bottom&&y<(int)heightAt(g,nx,nz))continue;
-   if(bottom)continue;
-   if(top&&y!=h-1)continue;
-   std::array<float,3> color;
-   if(top) color = y>=8?std::array<float,3>{0.88f,0.88f,0.91f}:std::array<float,3>{0.28f,0.68f,0.25f};
-   else if(y>=8)color={0.68f,0.69f,0.72f};
-   else if(y==h-1)color={0.48f,0.34f,0.20f};
-   else color={0.42f,0.29f,0.18f};
-   V3 p[4];for(int i=0;i<4;i++)p[i]={x+dirs[face][i].x,y+dirs[face][i].y,z+dirs[face][i].z};
-   pushQuad(g,p[0],p[1],p[2],p[3],color);
+ const int originX=(g.chunkX-CHUNK_RADIUS)*CHUNK_SIZE,originZ=(g.chunkZ-CHUNK_RADIUS)*CHUNK_SIZE;
+ for(int cz=0;cz<CHUNK_RADIUS*2+1;cz++)for(int cx=0;cx<CHUNK_RADIUS*2+1;cx++){
+  int chunkOriginX=originX+cx*CHUNK_SIZE,chunkOriginZ=originZ+cz*CHUNK_SIZE;
+  for(int lz=0;lz<CHUNK_SIZE;lz++)for(int lx=0;lx<CHUNK_SIZE;lx++){
+   int x=chunkOriginX+lx,z=chunkOriginZ+lz,h=(int)heightAt(g,x,z);
+   for(int face=0;face<6;face++){
+    if(face==1)continue;
+    int nx=x+(face==4?-1:face==5?1:0),nz=z+(face==2?1:face==3?-1:0);
+    int neighbor=(int)heightAt(g,nx,nz),firstY=(face==0?h-1:0);
+    for(int y=firstY;y<h;y++){
+     if(face!=0&&y<neighbor)continue;
+     std::array<float,3> color;
+     if(face==0)color=h>=12?std::array<float,3>{0.88f,0.89f,0.93f}:std::array<float,3>{0.28f,0.68f,0.25f};
+     else if(h>=12)color={0.67f,0.68f,0.72f};
+     else if(y==h-1)color={0.48f,0.34f,0.20f};
+     else color={0.39f,0.27f,0.17f};
+     V3 p[4];for(int i=0;i<4;i++)p[i]={x+dirs[face][i].x,y+dirs[face][i].y,z+dirs[face][i].z};
+     pushQuad(g,p[0],p[1],p[2],p[3],color);
+    }
+   }
   }
  }
- // Slightly darker grass top caps keep the terrain readable from a distance.
- LOGI("Generated terrain: %zu vertices",g.vertices.size());
+ LOGI("Generated terrain around chunk (%d,%d): %zu vertices",g.chunkX,g.chunkZ,g.vertices.size());
 }
-
 uint32_t findMemory(Game&g,uint32_t bits,VkMemoryPropertyFlags flags){
  VkPhysicalDeviceMemoryProperties props{};vkGetPhysicalDeviceMemoryProperties(g.physical,&props);
  for(uint32_t i=0;i<props.memoryTypeCount;i++)if((bits&(1u<<i))&&(props.memoryTypes[i].propertyFlags&flags)==flags)return i;
@@ -336,13 +346,12 @@ std::vector<Vertex> hud(Game&g){
 }
 
 void updatePlayer(Game&g,float dt){
- if(g.heights.size()!=WORLD*WORLD)return;
  dt=std::clamp(dt,0.0f,0.05f);
  float forward=-g.moveY,right=g.moveX;
  float sy=std::sin(g.yaw),cy=std::cos(g.yaw);
  float dx=(sy*forward+cy*right)*5.0f*dt;
  float dz=(cy*forward-sy*right)*5.0f*dt;
- float nx=std::clamp(g.px+dx,1.0f,(float)WORLD-2),nz=std::clamp(g.pz+dz,1.0f,(float)WORLD-2);
+ float nx=g.px+dx,nz=g.pz+dz;
  // Axis-separated height collision prevents the player from walking through steep block faces.
  if(std::abs(terrainHeight(g,nx,g.pz)-terrainHeight(g,g.px,g.pz))<1.05f)g.px=nx;
  if(std::abs(terrainHeight(g,g.px,nz)-terrainHeight(g,g.px,g.pz))<1.05f)g.pz=nz;
@@ -425,7 +434,7 @@ int32_t inputEvent(android_app*app,AInputEvent*event){
 }
 void appCommand(android_app*app,int32_t cmd){
  Game*g=(Game*)app->userData;if(!g)return;
- if(cmd==APP_CMD_INIT_WINDOW&&app->window){g->minimized=false;if(!g->ready){buildTerrain(*g);if(!initGraphics(*g)){LOGE("Could not start Vulkan renderer");cleanup(*g);}}}
+ if(cmd==APP_CMD_INIT_WINDOW&&app->window){g->minimized=false;if(!g->ready){g->chunkX=(int)std::floor(g->px/(float)CHUNK_SIZE);g->chunkZ=(int)std::floor(g->pz/(float)CHUNK_SIZE);buildTerrain(*g);if(!initGraphics(*g)){LOGE("Could not start Vulkan renderer");cleanup(*g);}}}
  else if(cmd==APP_CMD_TERM_WINDOW){if(g->ready)cleanup(*g);g->minimized=true;}
  else if(cmd==APP_CMD_LOST_FOCUS){g->moveX=g->moveY=0;}
 }
@@ -439,7 +448,7 @@ void android_main(android_app*app){
   if(app->destroyRequested)break;
   auto now=std::chrono::steady_clock::now();float dt=std::chrono::duration<float>(now-game.lastFrame).count();game.lastFrame=now;
   updatePlayer(game,dt);
-  if(game.ready){render(game);game.frames++;double elapsed=std::chrono::duration<double>(now-game.fpsStart).count();if(elapsed>=0.5){game.fps=game.frames/elapsed;game.frames=0;game.fpsStart=now;}}
+  if(game.ready){refreshTerrain(game);render(game);game.frames++;double elapsed=std::chrono::duration<double>(now-game.fpsStart).count();if(elapsed>=0.5){game.fps=game.frames/elapsed;game.frames=0;game.fpsStart=now;}}
  }
  cleanup(game);
 }
