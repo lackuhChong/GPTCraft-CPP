@@ -16,5 +16,6 @@ target_include_directories(android_native_app_glue PUBLIC
 
 add_library(gptcraft SHARED main.cpp)
 target_include_directories(gptcraft PRIVATE ${ANDROID_NDK}/sources/android/native_app_glue)
+target_compile_definitions(gptcraft PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(gptcraft PRIVATE ${vulkan-lib} ${android-lib} ${log-lib} android_native_app_glue)
 target_compile_options(gptcraft PRIVATE -Wall -Wextra -Wpedantic -Werror=return-type)
