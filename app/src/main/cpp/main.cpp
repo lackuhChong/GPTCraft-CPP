@@ -107,8 +107,8 @@ void buildTerrain(Game&g){
  for(int z=0;z<WORLD;z++)for(int x=0;x<WORLD;x++){
   int h=(int)heightAt(g,x,z);
   for(int y=0;y<h;y++)for(int face=0;face<6;face++){
-   int nx=x+(face==2?1:face==3?-1:0);
-   int nz=z+(face==4?1:face==5?-1:0);
+   int nx=x+(face==4?-1:face==5?1:0);
+   int nz=z+(face==2?1:face==3?-1:0);
    bool top=face==0, bottom=face==1;
    if(!top&&!bottom&&y<(int)heightAt(g,nx,nz))continue;
    if(bottom)continue;
