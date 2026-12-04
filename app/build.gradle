@@ -1,8 +1,26 @@
 plugins { id 'com.android.application' }
 
+def generatedVulkanAssets = layout.buildDirectory.dir("generated/vulkanAssets")
+
+tasks.register('compileTerrainVertexShader', Exec) {
+    def outFile = generatedVulkanAssets.get().file("terrain.vert.spv").asFile
+    inputs.file("src/main/cpp/terrain.vert")
+    outputs.file(outFile)
+    doFirst { outFile.parentFile.mkdirs() }
+    commandLine "glslangValidator", "-V", "--target-env", "vulkan1.0", "-o", outFile.absolutePath, "src/main/cpp/terrain.vert"
+}
+tasks.register('compileTerrainFragmentShader', Exec) {
+    def outFile = generatedVulkanAssets.get().file("terrain.frag.spv").asFile
+    inputs.file("src/main/cpp/terrain.frag")
+    outputs.file(outFile)
+    doFirst { outFile.parentFile.mkdirs() }
+    commandLine "glslangValidator", "-V", "--target-env", "vulkan1.0", "-o", outFile.absolutePath, "src/main/cpp/terrain.frag"
+}
+
 android {
     namespace 'com.gptcraft'
     compileSdk 35
+    sourceSets { main { assets.srcDir(generatedVulkanAssets) } }
     defaultConfig {
         applicationId 'com.gptcraft'
         minSdk 26
@@ -14,4 +32,8 @@ android {
     }
     externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
     buildTypes { debug { debuggable true }; release { minifyEnabled false } }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'compileTerrainVertexShader', 'compileTerrainFragmentShader'
 }
