@@ -58,7 +58,7 @@ struct Game {
  VkSwapchainKHR swapchain{}; VkFormat format{}; VkExtent2D extent{};
  std::vector<VkImage> images; std::vector<VkImageView> views;
  VkRenderPass renderPass{}; std::vector<VkFramebuffer> framebuffers;
- VkImage depthImage{}; VkDeviceMemory depthMemory{}; VkImageView depthView{};
+ VkImage depthImage{}; VkDeviceMemory depthMemory{}; VkImageView depthView{}; VkFormat depthFormat{VK_FORMAT_D32_SFLOAT};
  VkCommandPool commandPool{}; std::vector<VkCommandBuffer> commands;
  VkSemaphore imageReady{},renderDone{}; VkFence frameFence{};
  VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{}; VkDeviceSize hudOffset{};
@@ -196,7 +196,11 @@ bool createSwapchain(Game&g){
  return true;
 }
 bool createDepthResources(Game&g){
- VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_D32_SFLOAT;
+ const VkFormat candidates[]={VK_FORMAT_D32_SFLOAT,VK_FORMAT_D16_UNORM};
+ g.depthFormat=VK_FORMAT_UNDEFINED;
+ for(VkFormat candidate:candidates){VkFormatProperties props{};vkGetPhysicalDeviceFormatProperties(g.physical,candidate,&props);if(props.optimalTilingFeatures&VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT){g.depthFormat=candidate;break;}}
+ if(g.depthFormat==VK_FORMAT_UNDEFINED)return false;
+ VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};ii.imageType=VK_IMAGE_TYPE_2D;ii.format=g.depthFormat;
  ii.extent={g.extent.width,g.extent.height,1};ii.mipLevels=1;ii.arrayLayers=1;ii.samples=VK_SAMPLE_COUNT_1_BIT;
  ii.tiling=VK_IMAGE_TILING_OPTIMAL;ii.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
  if(vkCreateImage(g.device,&ii,nullptr,&g.depthImage)!=VK_SUCCESS)return false;
@@ -205,14 +209,14 @@ bool createDepthResources(Game&g){
  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
  if(vkAllocateMemory(g.device,&ai,nullptr,&g.depthMemory)!=VK_SUCCESS)return false;
  if(vkBindImageMemory(g.device,g.depthImage,g.depthMemory,0)!=VK_SUCCESS)return false;
- VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=g.depthImage;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=VK_FORMAT_D32_SFLOAT;
+ VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=g.depthImage;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=g.depthFormat;
  vi.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
  return vkCreateImageView(g.device,&vi,nullptr,&g.depthView)==VK_SUCCESS;
 }
 bool createRenderPass(Game&g){
  std::array<VkAttachmentDescription,2> attachments{};
  auto& color=attachments[0];color.format=g.format;color.samples=VK_SAMPLE_COUNT_1_BIT;color.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;color.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;color.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
- auto& depth=attachments[1];depth.format=VK_FORMAT_D32_SFLOAT;depth.samples=VK_SAMPLE_COUNT_1_BIT;depth.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;depth.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;depth.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;depth.finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+ auto& depth=attachments[1];depth.format=g.depthFormat;depth.samples=VK_SAMPLE_COUNT_1_BIT;depth.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;depth.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;depth.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;depth.finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
  VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},depthRef{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
  VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=1;sub.pColorAttachments=&ref;sub.pDepthStencilAttachment=&depthRef;
  VkSubpassDependency dep{};dep.srcSubpass=VK_SUBPASS_EXTERNAL;dep.dstSubpass=0;dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -323,6 +327,7 @@ std::vector<Vertex> hud(Game&g){
 }
 
 void updatePlayer(Game&g,float dt){
+ if(g.heights.size()!=WORLD*WORLD)return;
  dt=std::clamp(dt,0.0f,0.05f);
  float forward=-g.moveY,right=g.moveX;
  float sy=std::sin(g.yaw),cy=std::cos(g.yaw);
