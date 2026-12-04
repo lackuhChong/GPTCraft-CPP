@@ -58,6 +58,7 @@ struct Game {
  VkSwapchainKHR swapchain{}; VkFormat format{}; VkExtent2D extent{};
  std::vector<VkImage> images; std::vector<VkImageView> views;
  VkRenderPass renderPass{}; std::vector<VkFramebuffer> framebuffers;
+ VkImage depthImage{}; VkDeviceMemory depthMemory{}; VkImageView depthView{};
  VkCommandPool commandPool{}; std::vector<VkCommandBuffer> commands;
  VkSemaphore imageReady{},renderDone{}; VkFence frameFence{};
  VkBuffer vertexBuffer{}; VkDeviceMemory vertexMemory{}; uint32_t vertexCount{}; VkDeviceSize hudOffset{};
@@ -194,12 +195,28 @@ bool createSwapchain(Game&g){
  for(size_t i=0;i<g.images.size();i++){VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=g.images[i];vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=g.format;vi.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};if(vkCreateImageView(g.device,&vi,nullptr,&g.views[i])!=VK_SUCCESS)return false;}
  return true;
 }
+bool createDepthResources(Game&g){
+ VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};ii.imageType=VK_IMAGE_TYPE_2D;ii.format=VK_FORMAT_D32_SFLOAT;
+ ii.extent={g.extent.width,g.extent.height,1};ii.mipLevels=1;ii.arrayLayers=1;ii.samples=VK_SAMPLE_COUNT_1_BIT;
+ ii.tiling=VK_IMAGE_TILING_OPTIMAL;ii.usage=VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;ii.sharingMode=VK_SHARING_MODE_EXCLUSIVE;ii.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+ if(vkCreateImage(g.device,&ii,nullptr,&g.depthImage)!=VK_SUCCESS)return false;
+ VkMemoryRequirements req{};vkGetImageMemoryRequirements(g.device,g.depthImage,&req);
+ uint32_t type=findMemory(g,req.memoryTypeBits,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);if(type==UINT32_MAX)return false;
+ VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};ai.allocationSize=req.size;ai.memoryTypeIndex=type;
+ if(vkAllocateMemory(g.device,&ai,nullptr,&g.depthMemory)!=VK_SUCCESS)return false;
+ if(vkBindImageMemory(g.device,g.depthImage,g.depthMemory,0)!=VK_SUCCESS)return false;
+ VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};vi.image=g.depthImage;vi.viewType=VK_IMAGE_VIEW_TYPE_2D;vi.format=VK_FORMAT_D32_SFLOAT;
+ vi.subresourceRange={VK_IMAGE_ASPECT_DEPTH_BIT,0,1,0,1};
+ return vkCreateImageView(g.device,&vi,nullptr,&g.depthView)==VK_SUCCESS;
+}
 bool createRenderPass(Game&g){
- VkAttachmentDescription color{};color.format=g.format;color.samples=VK_SAMPLE_COUNT_1_BIT;color.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;color.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;color.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
- VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
- VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=1;sub.pColorAttachments=&ref;
- VkSubpassDependency dep{};dep.srcSubpass=VK_SUBPASS_EXTERNAL;dep.dstSubpass=0;dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
- VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};ci.attachmentCount=1;ci.pAttachments=&color;ci.subpassCount=1;ci.pSubpasses=&sub;ci.dependencyCount=1;ci.pDependencies=&dep;
+ std::array<VkAttachmentDescription,2> attachments{};
+ auto& color=attachments[0];color.format=g.format;color.samples=VK_SAMPLE_COUNT_1_BIT;color.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;color.storeOp=VK_ATTACHMENT_STORE_OP_STORE;color.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;color.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+ auto& depth=attachments[1];depth.format=VK_FORMAT_D32_SFLOAT;depth.samples=VK_SAMPLE_COUNT_1_BIT;depth.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;depth.storeOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;depth.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;depth.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;depth.finalLayout=VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+ VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},depthRef{1,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+ VkSubpassDescription sub{};sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;sub.colorAttachmentCount=1;sub.pColorAttachments=&ref;sub.pDepthStencilAttachment=&depthRef;
+ VkSubpassDependency dep{};dep.srcSubpass=VK_SUBPASS_EXTERNAL;dep.dstSubpass=0;dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT|VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+ VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};ci.attachmentCount=(uint32_t)attachments.size();ci.pAttachments=attachments.data();ci.subpassCount=1;ci.pSubpasses=&sub;ci.dependencyCount=1;ci.pDependencies=&dep;
  return vkCreateRenderPass(g.device,&ci,nullptr,&g.renderPass)==VK_SUCCESS;
 }
 bool createPipeline(Game&g){
@@ -213,18 +230,19 @@ bool createPipeline(Game&g){
  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};vp.viewportCount=1;vp.pViewports=&viewport;vp.scissorCount=1;vp.pScissors=&scissor;
  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};rs.polygonMode=VK_POLYGON_MODE_FILL;rs.cullMode=VK_CULL_MODE_NONE;rs.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE;rs.lineWidth=1;
  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+ VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};ds.depthTestEnable=VK_TRUE;ds.depthWriteEnable=VK_TRUE;ds.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;ds.maxDepthBounds=1.0f;
  VkPipelineColorBlendAttachmentState blend{};blend.colorWriteMask=0xf;
  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};cb.attachmentCount=1;cb.pAttachments=&blend;
  VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(Push)};
  VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};li.pushConstantRangeCount=1;li.pPushConstantRanges=&range;
  if(vkCreatePipelineLayout(g.device,&li,nullptr,&g.pipelineLayout)!=VK_SUCCESS)return false;
- VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pi.stageCount=2;pi.pStages=stages;pi.pVertexInputState=&vi;pi.pInputAssemblyState=&ia;pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;pi.pColorBlendState=&cb;pi.layout=g.pipelineLayout;pi.renderPass=g.renderPass;pi.subpass=0;
+ VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pi.stageCount=2;pi.pStages=stages;pi.pVertexInputState=&vi;pi.pInputAssemblyState=&ia;pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.layout=g.pipelineLayout;pi.renderPass=g.renderPass;pi.subpass=0;
  VkResult result=vkCreateGraphicsPipelines(g.device,VK_NULL_HANDLE,1,&pi,nullptr,&g.pipeline);
  vkDestroyShaderModule(g.device,vs,nullptr);vkDestroyShaderModule(g.device,fs,nullptr);
  return result==VK_SUCCESS;
 }
 bool createFramebuffers(Game&g){
- for(auto view:g.views){VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};ci.renderPass=g.renderPass;ci.attachmentCount=1;ci.pAttachments=&view;ci.width=g.extent.width;ci.height=g.extent.height;ci.layers=1;VkFramebuffer fb{};if(vkCreateFramebuffer(g.device,&ci,nullptr,&fb)!=VK_SUCCESS)return false;g.framebuffers.push_back(fb);}
+ for(auto view:g.views){VkImageView attachments[]={view,g.depthView};VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};ci.renderPass=g.renderPass;ci.attachmentCount=2;ci.pAttachments=attachments;ci.width=g.extent.width;ci.height=g.extent.height;ci.layers=1;VkFramebuffer fb{};if(vkCreateFramebuffer(g.device,&ci,nullptr,&fb)!=VK_SUCCESS)return false;g.framebuffers.push_back(fb);}
  return true;
 }
 bool uploadVertices(Game&g){
@@ -243,7 +261,7 @@ bool createCommands(Game&g){
  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;return vkCreateFence(g.device,&fi,nullptr,&g.frameFence)==VK_SUCCESS;
 }
 bool initGraphics(Game&g){
- if(!createInstance(g)||!chooseDevice(g)||!createDevice(g)||!createSwapchain(g)||!createRenderPass(g)||!createPipeline(g)||!createFramebuffers(g)||!uploadVertices(g)||!createCommands(g)){LOGE("Vulkan initialization failed");return false;}
+ if(!createInstance(g)||!chooseDevice(g)||!createDevice(g)||!createSwapchain(g)||!createDepthResources(g)||!createRenderPass(g)||!createPipeline(g)||!createFramebuffers(g)||!uploadVertices(g)||!createCommands(g)){LOGE("Vulkan initialization failed");return false;}
  g.ready=true;LOGI("Vulkan renderer initialized %ux%u",g.extent.width,g.extent.height);return true;
 }
 void cleanup(Game&g){
@@ -252,7 +270,7 @@ void cleanup(Game&g){
   if(g.commandPool)vkDestroyCommandPool(g.device,g.commandPool,nullptr);
   if(g.vertexBuffer)vkDestroyBuffer(g.device,g.vertexBuffer,nullptr);if(g.vertexMemory)vkFreeMemory(g.device,g.vertexMemory,nullptr);
   for(auto f:g.framebuffers)vkDestroyFramebuffer(g.device,f,nullptr);if(g.pipeline)vkDestroyPipeline(g.device,g.pipeline,nullptr);if(g.pipelineLayout)vkDestroyPipelineLayout(g.device,g.pipelineLayout,nullptr);if(g.renderPass)vkDestroyRenderPass(g.device,g.renderPass,nullptr);
-  for(auto v:g.views)vkDestroyImageView(g.device,v,nullptr);if(g.swapchain)vkDestroySwapchainKHR(g.device,g.swapchain,nullptr);vkDestroyDevice(g.device,nullptr);}
+  for(auto v:g.views)vkDestroyImageView(g.device,v,nullptr);if(g.depthView)vkDestroyImageView(g.device,g.depthView,nullptr);if(g.depthImage)vkDestroyImage(g.device,g.depthImage,nullptr);if(g.depthMemory)vkFreeMemory(g.device,g.depthMemory,nullptr);if(g.swapchain)vkDestroySwapchainKHR(g.device,g.swapchain,nullptr);vkDestroyDevice(g.device,nullptr);}
  if(g.surface&&g.instance)vkDestroySurfaceKHR(g.instance,g.surface,nullptr);if(g.instance)vkDestroyInstance(g.instance,nullptr);
  g.ready=false;
 }
@@ -322,8 +340,8 @@ void updatePlayer(Game&g,float dt){
 void recordFrame(Game&g,uint32_t index){
  VkCommandBuffer cmd=g.commands[index];vkResetCommandBuffer(cmd,0);
  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};vkBeginCommandBuffer(cmd,&bi);
- VkClearValue clear{};clear.color={{0.38f,0.70f,0.94f,1.0f}};
- VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};rp.renderPass=g.renderPass;rp.framebuffer=g.framebuffers[index];rp.renderArea={{0,0},g.extent};rp.clearValueCount=1;rp.pClearValues=&clear;
+ VkClearValue clears[2]{};clears[0].color={{0.38f,0.70f,0.94f,1.0f}};clears[1].depthStencil={1.0f,0};
+ VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};rp.renderPass=g.renderPass;rp.framebuffer=g.framebuffers[index];rp.renderArea={{0,0},g.extent};rp.clearValueCount=2;rp.pClearValues=clears;
  vkCmdBeginRenderPass(cmd,&rp,VK_SUBPASS_CONTENTS_INLINE);vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,g.pipeline);
  VkDeviceSize offset=0;vkCmdBindVertexBuffers(cmd,0,1,&g.vertexBuffer,&offset);
  V3 eye{g.px,g.py,g.pz};V3 dir{std::sin(g.yaw)*std::cos(g.pitch),std::sin(g.pitch),std::cos(g.yaw)*std::cos(g.pitch)};
